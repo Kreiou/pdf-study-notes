@@ -1,0 +1,3 @@
+-r pdf-study-notes/requirements.txt
+reportlab>=4.0,<5
+PyYAML>=6.0,<7

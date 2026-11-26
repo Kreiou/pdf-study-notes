@@ -1,0 +1,187 @@
+"""Observable workflow checks using original synthetic PDFs, never user textbooks."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from zipfile import ZipFile
+
+import pypdfium2 as pdfium
+from PIL import Image
+from docx import Document
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "pdf-study-notes" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import pdf_tools  # noqa: E402
+
+
+def make_pdf(folder):
+    original = folder / "original.pdf"
+    c = canvas.Canvas(str(original), pagesize=(420, 300))
+    c.drawString(24, 280, "Chapter 3 Linear resistors")
+    c.drawString(24, 260, "See Fig. 3.1 in the explanation. Do not use Fig. 3.10.")
+    c.setFillColorRGB(0.9, 0.1, 0.1)
+    c.rect(40, 100, 140, 120, fill=1)
+    c.setFillColorRGB(0.1, 0.2, 0.9)
+    c.rect(220, 100, 140, 120, fill=1)
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(70, 80, "(a) Voltage")
+    c.drawString(250, 80, "(b) Current")
+    c.drawString(70, 55, "Fig. 3.1 Two complete panels")
+    c.drawString(24, 25, "Fig. 3.10 A different figure number")
+    c.showPage()
+    # True image-only page, so native extraction cannot silently pass.
+    image = Image.new("RGB", (800, 500), "white")
+    from PIL import ImageDraw
+    ImageDraw.Draw(image).text((40, 40), "Figure 4.2 Scanned page", fill="black")
+    c.drawImage(ImageReader(image), 20, 20, width=380, height=250)
+    c.showPage()
+    c.setFillColorRGB(0.2, 0.8, 0.2)
+    c.rect(40, 60, 150, 120, fill=1)
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(40, 40, "Figure 5.1 Rotated page")
+    c.showPage()
+    c.setFillColorRGB(0.8, 0.5, 0.1)
+    c.rect(70, 60, 160, 130, fill=1)
+    c.drawString(70, 40, "Figure 6.1 Offset CropBox")
+    c.save()
+    final = folder / "source.pdf"
+    with pdfium.PdfDocument(str(original)) as doc:
+        page = doc[2]
+        page.set_rotation(90)
+        page.close()
+        page = doc[3]
+        page.set_cropbox(40, 30, 380, 270)
+        page.close()
+        doc.save(str(final))
+    return final
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix=".test-", dir=ROOT)
+        self.folder = Path(self.temp.name)
+        self.pdf = make_pdf(self.folder)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def call(self, script, *args, ok=True):
+        result = subprocess.run([sys.executable, str(SCRIPTS / script), *map(str, args)],
+                                capture_output=True, encoding="utf-8", errors="replace")
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        return result.stderr
+
+    def create_crop(self, number=1):
+        preview = self.folder / f"page-{number}.png"
+        self.call("pdf_tools.py", "render", self.pdf, "--page", number,
+                  "--dpi", 144, "--out", preview)
+        with Image.open(preview) as image:
+            w, h = image.size
+        bbox = [60, 50, w - 60, h - 50]
+        crop = self.folder / "assets" / f"fig-{number}.png"
+        self.call("pdf_tools.py", "crop", preview, "--bbox", *bbox,
+                  "--label", f"Fig. {number}.1", "--out", crop)
+        return preview, crop, bbox
+
+    def test_search_exact_number_and_caption_candidates(self):
+        output = self.folder / "index"
+        self.call("pdf_tools.py", "index", self.pdf, "--out", output, "--ocr", "off")
+        found = self.call("pdf_tools.py", "find", output / "index.json", "--label", "图 3．1")
+        self.assertEqual(len(found["hits"]), 2)
+        self.assertEqual({hit["kind"] for hit in found["hits"]}, {"mention", "caption_candidate"})
+        self.assertTrue(all(hit["pdf_page"] == 1 for hit in found["hits"]))
+        self.assertIn(2, found["unresolved_pages"])
+
+    def test_scan_missing_ocr_is_explicit(self):
+        args = argparse.Namespace(pdf=str(self.pdf), out=str(self.folder / "ocr"), pages="2",
+                                  ocr="auto", ocr_lang="chi_sim+eng")
+        with mock.patch.object(pdf_tools, "ocr_page", side_effect=ValueError("Tesseract not installed")):
+            report = pdf_tools.index_pdf(args)
+        self.assertEqual(report["attention_pages"], [2])
+        index = pdf_tools.read_json(self.folder / "ocr" / "index.json")
+        self.assertEqual(index["pages"][0]["status"], "needs_ocr")
+
+    def test_rotation_cropbox_and_pixel_preservation(self):
+        for number in (1, 3, 4):
+            with self.subTest(page=number):
+                preview, crop, bbox = self.create_crop(number)
+                with Image.open(preview) as original, Image.open(crop) as cut:
+                    self.assertEqual(cut.size, (bbox[2]-bbox[0], bbox[3]-bbox[1]))
+                    self.assertEqual(cut.tobytes(), original.crop(bbox).tobytes())
+                    # The source has colored vector panels: they must survive render/crop.
+                    pixels = cut.get_flattened_data() if hasattr(cut, "get_flattened_data") else cut.getdata()
+                    colored = sum(max(p)-min(p) > 80 for p in pixels)
+                    self.assertGreater(colored, 1000)
+                meta = pdf_tools.read_json(preview.with_suffix(".json"))
+                if number == 3:
+                    self.assertEqual(meta["rotation"], 90)
+                    self.assertEqual(meta["pixel_size"], [600, 840])
+                if number == 4:
+                    self.assertEqual(meta["pixel_size"], [680, 480])
+
+    def test_invalid_pages_and_bbox_are_rejected(self):
+        preview, _, _ = self.create_crop()
+        self.call("pdf_tools.py", "render", self.pdf, "--page", 0,
+                  "--out", self.folder / "bad.png", ok=False)
+        self.call("pdf_tools.py", "crop", preview, "--bbox", -1, 0, 100, 100,
+                  "--label", "图3.1", "--out", self.folder / "bad.png", ok=False)
+        self.call("pdf_tools.py", "crop", preview, "--bbox", 1, 1, "nan", 100,
+                  "--label", "图3.1", "--out", self.folder / "bad.png", ok=False)
+
+    def test_changed_preview_is_rejected(self):
+        preview, _, _ = self.create_crop()
+        with Image.open(preview) as image:
+            image.resize((100, 100)).save(preview)
+        self.call("pdf_tools.py", "crop", preview, "--bbox", 1, 1, 80, 80,
+                  "--label", "图3.1", "--out", self.folder / "bad.png", ok=False)
+
+    def test_word_review_gate_embedded_image_and_provenance(self):
+        _, crop, _ = self.create_crop()
+        plan = {"title": "第三章 初学者笔记", "sources": [
+            {"id": "book", "title": "原创测试教材", "file": "source.pdf"}],
+            "chapters": [{"title": "电阻基础", "blocks": [
+                {"type": "paragraph", "text": "学习电压、电流与电阻。", "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "figure", "path": crop.relative_to(self.folder).as_posix(), "caption": "双子图"},
+                {"type": "equation", "omml": '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>I=U/R</m:t></m:r></m:oMath>', "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "paragraph", "origin": "exercise", "text": "1. 6 V 除以 3 Ω 等于 2 A。"}]}]}
+        path = self.folder / "notes.json"
+        pdf_tools.write_json(path, plan)
+        out = self.folder / "notes.docx"
+        self.assertIn("尚未复核", self.call("build_docx.py", path, "--out", out, ok=False))
+        self.call("pdf_tools.py", "review", crop, "--note", "Workflow test receipt, not a visual-quality claim")
+        report = self.call("build_docx.py", path, "--out", out)
+        self.assertEqual(report["layout_review"], "not_performed")
+        self.assertTrue(report["embedded_figures"][0]["verified"])
+        document = Document(out)
+        self.assertEqual(len(document.inline_shapes), 1)
+        self.assertIn("PDF 第 1 页", "\n".join(p.text for p in document.paragraphs))
+        with ZipFile(out) as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+            self.assertEqual(hashlib.sha256(archive.read(media[0])).hexdigest(), pdf_tools.digest(crop))
+            self.assertIn(b"m:oMath", archive.read("word/document.xml"))
+        with Image.open(crop) as image:
+            image.resize((80, 80)).save(crop)
+        self.assertIn("指纹不一致", self.call("build_docx.py", path, "--out", out, ok=False))
+
+    def test_label_number_boundaries(self):
+        pattern = pdf_tools.figure_pattern("图3.1")
+        self.assertTrue(pattern.search("Fig. 3.1 is a circuit"))
+        self.assertTrue(pattern.search("图 3 - 1 电路"))
+        for text in ["图3.10", "Fig. 3.11", "图13.1", "图3.1.2"]:
+            self.assertFalse(pattern.search(text), text)
+
+
+if __name__ == "__main__":
+    unittest.main()

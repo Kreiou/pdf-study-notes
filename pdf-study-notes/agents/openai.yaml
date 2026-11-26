@@ -1,0 +1,4 @@
+interface:
+  display_name: "PDF 教材学习笔记"
+  short_description: "按章节生成适合初学者的 Word 笔记，解释概念、配习题并复核原图裁切"
+  default_prompt: "请使用 $pdf-study-notes 将上传教材按章节整理成适合初学者的详细 Word 笔记，配适量习题与答案，并准确裁切、复核和嵌入对应原图。"
