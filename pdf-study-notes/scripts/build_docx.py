@@ -9,11 +9,12 @@ from xml.etree import ElementTree as ET
 import pypdfium2 as pdfium
 from PIL import Image
 from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from math_omml import find_unformatted_math, latex_to_omml, parse_rich_segments
 from pdf_tools import digest, read_json, write_json, utf8_console
 
 
@@ -48,7 +49,40 @@ def add_source(doc, ref, sources):
         doc.add_paragraph("来源：" + source_text(ref, sources), style="Source")
 
 
-def build(plan_path, output, draft=False):
+def add_rich_content(paragraph, text, *, check_math=True, default_bold=False, stats=None):
+    """Populate a paragraph with text, **bold** spans, and inline $...$ OMML math."""
+    text = str(text)
+    if check_math:
+        bad = find_unformatted_math(text)
+        if bad:
+            sample = "、".join(dict.fromkeys(bad[:5]))
+            raise ValueError(
+                f"检测到未规范化的纯文本伪公式（{sample}），请使用行内公式 $...$ 表示"
+            )
+    for kind, content, is_bold in parse_rich_segments(text):
+        if kind == "text":
+            lines = content.split("\n")
+            for idx, line in enumerate(lines):
+                if idx > 0:
+                    paragraph.add_run().add_break()
+                if line:
+                    run = paragraph.add_run(line)
+                    if is_bold or default_bold:
+                        run.bold = True
+        elif kind == "math":
+            xml = latex_to_omml(content)
+            paragraph._p.append(parse_xml(xml))
+            if stats is not None:
+                stats["inline_math_count"] += 1
+
+
+def add_rich_paragraph(doc, text, *, style=None, check_math=True, default_bold=False, stats=None):
+    paragraph = doc.add_paragraph(style=style)
+    add_rich_content(paragraph, text, check_math=check_math, default_bold=default_bold, stats=stats)
+    return paragraph
+
+
+def build(plan_path, output, draft=False, allow_plain_math=False):
     plan_path, output = Path(plan_path), Path(output)
     base = plan_path.resolve().parent
     plan = read_json(plan_path)
@@ -83,11 +117,15 @@ def build(plan_path, output, draft=False):
     doc.core_properties.author = ""
     doc.core_properties.last_modified_by = ""
     doc.core_properties.title = plan["title"]
-    doc.add_paragraph(plan["title"] + (" 草稿" if draft else ""), style="Title")
+    check_math = not allow_plain_math
+    stats = {"inline_math_count": 0, "display_equation_count": 0}
+    add_rich_paragraph(doc, plan["title"] + (" 草稿" if draft else ""), style="Title",
+                       check_math=check_math, stats=stats)
     if plan.get("subtitle"):
-        doc.add_paragraph(plan["subtitle"], style="Subtitle")
+        add_rich_paragraph(doc, plan["subtitle"], style="Subtitle",
+                           check_math=check_math, stats=stats)
     if plan.get("scope"):
-        doc.add_paragraph(plan["scope"])
+        add_rich_paragraph(doc, plan["scope"], check_math=check_math, stats=stats)
     if draft:
         doc.add_paragraph("草稿：图片复核或文档排版可能尚未完成。")
     doc.add_heading("资料与阅读说明", level=1)
@@ -101,7 +139,8 @@ def build(plan_path, output, draft=False):
     footer._p.append(page_field)
     images = []
     for chapter in plan["chapters"]:
-        doc.add_heading(chapter["title"], level=1)
+        h1 = doc.add_heading("", level=1)
+        add_rich_content(h1, chapter["title"], check_math=check_math, stats=stats)
         for block in chapter["blocks"]:
             kind = block["type"]
             ref = block.get("source")
@@ -116,12 +155,13 @@ def build(plan_path, output, draft=False):
                 level = block.get("level", 2)
                 if type(level) is not int or not 2 <= level <= 4:
                     raise ValueError("知识点标题 level 只能为 2..4")
-                doc.add_heading(block["text"], level=level)
+                h = doc.add_heading("", level=level)
+                add_rich_content(h, block["text"], check_math=check_math, stats=stats)
             elif kind == "paragraph":
-                doc.add_paragraph(block["text"])
+                add_rich_paragraph(doc, block["text"], check_math=check_math, stats=stats)
             elif kind == "bullets":
                 for text in block["items"]:
-                    doc.add_paragraph(text, style="List Bullet")
+                    add_rich_paragraph(doc, text, style="List Bullet", check_math=check_math, stats=stats)
             elif kind == "table":
                 headers, rows = block["headers"], block["rows"]
                 if not headers or any(len(row) != len(headers) for row in rows):
@@ -131,22 +171,42 @@ def build(plan_path, output, draft=False):
                 repeat = OxmlElement("w:tblHeader")
                 table.rows[0]._tr.get_or_add_trPr().append(repeat)
                 for cell, text in zip(table.rows[0].cells, headers):
-                    cell.text = str(text)
+                    add_rich_content(cell.paragraphs[0], str(text),
+                                     check_math=check_math, default_bold=True, stats=stats)
                     fill = OxmlElement("w:shd")
                     fill.set(qn("w:fill"), "E8EEF4")
                     cell._tc.get_or_add_tcPr().append(fill)
                 for row in rows:
                     for cell, text in zip(table.add_row().cells, row):
-                        cell.text = str(text)
+                        add_rich_content(cell.paragraphs[0], str(text),
+                                         check_math=check_math, stats=stats)
             elif kind == "equation":
-                # Actual OMML is required: raw TeX is never silently presented as a Word formula.
-                xml = block["omml"]
+                # Actual OMML is required: raw TeX is compiled to OMML or explicit OMML is validated.
+                has_latex = bool(block.get("latex"))
+                has_omml = bool(block.get("omml"))
+                if has_latex and has_omml:
+                    raise ValueError("equation 块只能提供 latex 或 omml 之一，请勿同时填写")
+                if has_latex:
+                    xml = latex_to_omml(block["latex"])
+                elif has_omml:
+                    xml = block["omml"]
+                else:
+                    raise ValueError("equation 块须提供 latex 或 omml")
                 parsed = ET.fromstring(xml)
                 if parsed.tag != "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath":
                     raise ValueError("公式根元素必须为 m:oMath")
                 paragraph = doc.add_paragraph()
-                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                paragraph._p.append(parse_xml(xml))
+                label = (block.get("label") or "").strip()
+                if label:
+                    paragraph.paragraph_format.tab_stops.add_tab_stop(Cm(8.3), WD_TAB_ALIGNMENT.CENTER)
+                    paragraph.paragraph_format.tab_stops.add_tab_stop(Cm(16.6), WD_TAB_ALIGNMENT.RIGHT)
+                    paragraph.add_run("\t")
+                    paragraph._p.append(parse_xml(xml))
+                    paragraph.add_run("\t" + label)
+                else:
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    paragraph._p.append(parse_xml(xml))
+                stats["display_equation_count"] += 1
             elif kind == "figure":
                 path = local_asset(base, block["path"])
                 record = read_json(path.with_suffix(".json"))
@@ -172,11 +232,13 @@ def build(plan_path, output, draft=False):
                 paragraph.paragraph_format.keep_with_next = True
                 run = paragraph.add_run()
                 shape = run.add_picture(str(path), width=Cm(width_cm))
-                shape._inline.docPr.set("descr", record["figure_label"] + " " + block["caption"])
+                plain_caption = block["caption"].replace("$", "")
+                shape._inline.docPr.set("descr", record["figure_label"] + " " + plain_caption)
                 caption = f"{record['figure_label']}  {block['caption']}"
                 if not verified:
                     caption += "（待复核）"
-                doc.add_paragraph(caption, style="Caption")
+                cap_p = add_rich_paragraph(doc, caption, style="Caption", check_math=check_math, stats=stats)
+                cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 citation = f"来源：{source['title']}，PDF 第 {record['pdf_page']} 页"
                 if record.get("printed_page"):
                     citation += f"，书内页码 {record['printed_page']}"
@@ -195,6 +257,7 @@ def build(plan_path, output, draft=False):
         raise ValueError("Word 图片数量与计划不一致")
     report = {"schema_version": 1, "docx_name": output.name, "docx_sha256": digest(output),
               "draft": draft, "embedded_figures": images, "sources": sources,
+              "math_stats": stats,
               "structure_check": "passed", "layout_review": "not_performed",
               "note": "结构检查不能替代最终 Word 逐页渲染检查。"}
     write_json(output.with_suffix(".audit.json"), report)
@@ -207,9 +270,11 @@ def main():
     parser.add_argument("plan")
     parser.add_argument("--out", required=True)
     parser.add_argument("--draft", action="store_true")
+    parser.add_argument("--allow-plain-math", action="store_true",
+                        help="允许跳过正文裸下划线伪公式检查（仅用于特殊兼容场景）")
     args = parser.parse_args()
     try:
-        print(json.dumps(build(args.plan, args.out, args.draft), ensure_ascii=False, indent=2))
+        print(json.dumps(build(args.plan, args.out, args.draft, args.allow_plain_math), ensure_ascii=False, indent=2))
     except Exception as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

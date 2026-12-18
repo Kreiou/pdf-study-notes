@@ -48,18 +48,35 @@
 
 | type | 内容字段 | 说明 |
 | --- | --- | --- |
-| heading | text, level | 小节层级 2–4，章标题自动用 Heading 1 |
-| paragraph | text | 普通解释段落；简单行内符号可用 Unicode |
-| bullets | items | 字符串列表，不用于长篇解释 |
-| table | headers, rows | 一维列名与二维行数据，列数一致 |
-| equation | omml | XML 字符串，根元素为 m:oMath |
-| figure | path, caption, width_cm 可选 | 来自原 PDF 的裁图，同名来源 JSON 必需 |
+| heading | text, level | 小节层级 2–4，章标题自动用 Heading 1；支持行内 `$...$` |
+| paragraph | text | 解释段落；支持行内 `$...$` 原生 OMML 公式与 `**加粗**` |
+| bullets | items | 字符串列表，不用于长篇解释；支持行内 `$...$` 与 `**加粗**` |
+| table | headers, rows | 一维列名与二维行数据，列数一致；单元格支持行内 `$...$` 与 `**加粗**` |
+| equation | latex 或 omml，label 可选 | 独立居中原生 Word OMML 公式；可用 `label`（如 `"(4.1)"`）右对齐编号 |
+| figure | path, caption, width_cm 可选 | 来自原 PDF 的裁图，同名来源 JSON 必需；题注支持行内 `$...$` |
 
 除 heading、figure 外，教材内容默认 `origin: source` 并须带 `source: {id, pdf_pages}`。补充解释用 `origin: explanation`；原创题目、答案和解析用 `origin: exercise`。补充块可附实际参考页。figure 的出处从裁切记录自动读取，不接受凭空写入的页码。
 
 图号从裁切记录自动写入题注，`caption` 只写说明，避免重复图号。图片会嵌入 DOCX，移动 Word 文件不依赖外部图片链接。图题应保留教材中关键条件；与图配套的读图解释另写 paragraph。
 
-## 原生公式示例
+## 行内公式与原生公式规范
+
+`build_docx.py` 通过内置纯 Python 转换器 `math_omml.py` 将 `$ ... $`（行内）与 `equation.latex`（独立行间）编译为标准 Word 原生 `<m:oMath>`（同时继续兼容显式 `equation.omml`）：
+
+- **严禁裸下划线伪公式**：正文、列表、表格、题注中禁止出现 `V_in1`、`I_SS`、`M_1`、`R_D` 等纯文本伪公式；正式构建时脚本会自动静态扫描并报错拦截（仅在特殊兼容迁移时可用 `--allow-plain-math` 放行）。
+- **行内示例**：`"平衡状态下，$I_{\\mathrm{D}1} = I_{\\mathrm{D}2} = I_{\\mathrm{SS}}/2$，**输出共模电平**为 $V_{\\mathrm{out},\\mathrm{CM}} = V_{\\mathrm{DD}} - R_{\\mathrm{D}} I_{\\mathrm{SS}}/2$。"`（字面美元符号请写作 `\\$`）。
+- **独立公式示例（推荐 `latex` + 可选 `label`）**：
+
+```json
+{
+  "type": "equation",
+  "latex": "I = \\frac{U}{R}",
+  "label": "(3.1)",
+  "source": {"id": "book", "pdf_pages": [42]}
+}
+```
+
+- **显式 OMML 示例（向后兼容）**：
 
 ```json
 {
@@ -69,7 +86,7 @@
 }
 ```
 
-复杂 OMML 必须渲染核对上下标、分式和根号。脚本仅校验根元素，不证明公式语义、完整 OMML 模式或版式正确。
+支持的 LaTeX 子集涵盖上下标 `_{}`/`^{}`、分式 `\frac`、根号 `\sqrt`（含可选次根 `\sqrt[n]{}`）、希腊字母、常用运算符与箭头、伸缩括号 `\left(...\right)`、正体 `\mathrm`/`\text`、粗体 `\mathbf`/`\boldsymbol`、上划线/向量修饰以及求和/积分 `\sum`/`\int`。复杂公式构建后仍须通过 Word 渲染逐页核对上下标、分式、根号与编号对齐。
 
 ## 构建与审计
 

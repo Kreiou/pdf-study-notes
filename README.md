@@ -12,7 +12,7 @@
 - 搜索图号时区分 `3.1` 与 `3.10`，列出正文提及和疑似图题。
 - 对完整原页进行像素裁切，保留矢量图、子图、图内文字和图例。
 - 保存原页红框、来源指纹、物理页码、印刷页码与复核记录。
-- 正式 Word 构建拒绝未复核裁图，图片实际嵌入文件，支持原生 Word OMML 公式。
+- 正式 Word 构建拒绝未复核裁图，图片实际嵌入文件；正文/列表/表格/题注与独立公式全面支持原生 Word OMML（内置纯 Python LaTeX → OMML 引擎，自动拦截 `V_in1`、`I_SS` 等纯文本伪公式，并支持行内 `**加粗**` 与公式右对齐编号）。
 - 可选 Tesseract OCR；缺少引擎或语言包时明确记录，不把漏识别当成不存在。
 
 ## 先了解准确性的边界
@@ -169,6 +169,7 @@ git push -u origin main
 
 ```text
 README.md
+CHANGELOG.md
 PROMPT.md
 LICENSE
 VERIFICATION.md
@@ -184,6 +185,7 @@ pdf-study-notes/
     note-schema.md
   scripts/
     pdf_tools.py
+    math_omml.py
     build_docx.py
     render_docx.py
 examples/make_demo.py
@@ -191,6 +193,8 @@ tests/test_workflow.py
 tests/test_package.py
 tools/package.py
 ```
+
+版本变更历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 技术参考与许可
 

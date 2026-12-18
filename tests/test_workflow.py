@@ -182,6 +182,83 @@ class WorkflowTest(unittest.TestCase):
         for text in ["图3.10", "Fig. 3.11", "图13.1", "图3.1.2"]:
             self.assertFalse(pattern.search(text), text)
 
+    def test_inline_and_display_latex_omml_bold_and_lint(self):
+        import math_omml  # noqa: E402
+
+        # Complex LaTeX converts cleanly to valid OMML XML
+        omml = math_omml.latex_to_omml(
+            r"\Delta V_{\mathrm{in}1} = \sqrt{\frac{2 I_{\mathrm{SS}}}{\mu_{\mathrm{n}} C_{\mathrm{ox}} (W/L)}} "
+            r"= \sqrt{2}\left(V_{\mathrm{GS}} - V_{\mathrm{TH}}\right)_{1,2}"
+        )
+        self.assertIn("<m:rad>", omml)
+        self.assertIn("<m:f>", omml)
+        self.assertIn("<m:sSub>", omml)
+        self.assertIn("<m:d>", omml)
+
+        # Plain-text pseudo-math detector catches V_in1/I_SS/M_1 but exempts filenames & backticks
+        self.assertEqual(
+            math_omml.find_unformatted_math("在 M_1 管中，V_in1 升高使 I_SS 分配改变"),
+            ["M_1", "V_in1", "I_SS"],
+        )
+        self.assertEqual(
+            math_omml.find_unformatted_math("运行 `build_docx.py` 处理 $V_{\\mathrm{in}1}$ 与 $\\mathrm{M}_1$，花费 \\$5。"),
+            [],
+        )
+
+        _, crop, _ = self.create_crop()
+        self.call("pdf_tools.py", "review", crop, "--note", "Reviewed for math workflow test")
+
+        # Unformatted plain math must be rejected by default
+        bad_plan = {
+            "title": "伪公式拦截测试",
+            "sources": [{"id": "book", "title": "测试教材", "file": "source.pdf"}],
+            "chapters": [{"title": "测试", "blocks": [
+                {"type": "paragraph", "text": "当 V_in1 增大时，M_1 电流增加。",
+                 "source": {"id": "book", "pdf_pages": [1]}},
+            ]}],
+        }
+        bad_path = self.folder / "bad_notes.json"
+        pdf_tools.write_json(bad_path, bad_plan)
+        err = self.call("build_docx.py", bad_path, "--out", self.folder / "bad.docx", ok=False)
+        self.assertIn("伪公式", err)
+
+        # Proper inline $...$, **bold**, table math, caption math, and display latex + label build cleanly
+        good_plan = {
+            "title": "原生公式测试",
+            "sources": [{"id": "book", "title": "测试教材", "file": "source.pdf"}],
+            "chapters": [{"title": "差动对 $I_{\\mathrm{SS}}$ 分析", "blocks": [
+                {"type": "paragraph",
+                 "text": "**极负差动输入**（$V_{\\mathrm{in}1} \\ll V_{\\mathrm{in}2}$）：$\\mathrm{M}_1$ 截止，$V_{\\mathrm{out}2} = V_{\\mathrm{DD}} - R_{\\mathrm{D}} I_{\\mathrm{SS}}$，价格 \\$10。",
+                 "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "bullets",
+                 "items": ["**平衡态**：$I_{\\mathrm{D}1} = I_{\\mathrm{D}2} = I_{\\mathrm{SS}}/2$。"],
+                 "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "table",
+                 "headers": ["参数", "表达式"],
+                 "rows": [["增益", "$\\left|A_v\\right| = g_{\\mathrm{m}} R_{\\mathrm{D}}$"]],
+                 "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "equation",
+                 "latex": "I_{\\mathrm{D}1} - I_{\\mathrm{D}2} = \\frac{1}{2}\\mu_{\\mathrm{n}} C_{\\mathrm{ox}} \\frac{W}{L} \\Delta V_{\\mathrm{in}}",
+                 "label": "(4.9)",
+                 "source": {"id": "book", "pdf_pages": [1]}},
+                {"type": "figure",
+                 "path": crop.relative_to(self.folder).as_posix(),
+                 "caption": "$\\mathrm{M}_1$ 与 $\\mathrm{M}_2$ 特性示意"},
+            ]}],
+        }
+        good_path = self.folder / "good_notes.json"
+        pdf_tools.write_json(good_path, good_plan)
+        good_out = self.folder / "good.docx"
+        report = self.call("build_docx.py", good_path, "--out", good_out)
+        self.assertGreaterEqual(report["math_stats"]["inline_math_count"], 7)
+        self.assertEqual(report["math_stats"]["display_equation_count"], 1)
+        with ZipFile(good_out) as archive:
+            doc_xml = archive.read("word/document.xml").decode("utf-8")
+            self.assertGreaterEqual(doc_xml.count("<m:oMath"), 8)
+            self.assertIn("(4.9)", doc_xml)
+            self.assertIn("$10", doc_xml)
+            self.assertNotIn("V_in1", doc_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

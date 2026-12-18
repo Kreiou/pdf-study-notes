@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-ROOT_FILES = {"README.md", "PROMPT.md", "LICENSE", "VERIFICATION.md", "requirements-dev.txt", ".gitignore"}
+ROOT_FILES = {"README.md", "CHANGELOG.md", "PROMPT.md", "LICENSE", "VERIFICATION.md", "requirements-dev.txt", ".gitignore"}
 TREES = {"pdf-study-notes", "tests", "examples", "tools", ".github"}
 
 

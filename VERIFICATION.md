@@ -1,8 +1,19 @@
 # 验证记录
 
-验证日期：2026-11-25。
+## 2026-12-18（v1.1.0 升级验证）
 
-## 本机实际执行
+Windows，Python 3.11（插件虚拟环境）；核心依赖 `pypdfium2`、`Pillow`、`python-docx`，测试依赖 `reportlab`、`PyYAML`。
+
+- `python -m unittest discover -s tests -v`：11 项自动化测试全部通过（含新增的 `test_inline_and_display_latex_omml_bold_and_lint`，覆盖 LaTeX → OMML 编译、行内 `$...$`、独立 `latex` + 右对齐 `label` 编号、`**加粗**`、裸伪公式 `V_in1`/`I_SS`/`M_1` 报错拦截与反引号/文件名豁免）。
+- `python -m compileall -q pdf-study-notes/scripts` 与 `python tools/package.py --out dist` 打包完整性检查通过。
+- 真实教材实测：使用理工科扫描 PDF（《模拟 CMOS 集成电路设计（第2版）》第 4 章 4.2 节）执行端到端索引、240 DPI 渲染、25 张原图裁切与逐图/红框对照视觉复核、正式构建 `.docx`，成功生成含 917 个行内原生 Word OMML 公式与 21 个独立带编号 OMML 公式的正式版笔记，纯文本裸伪公式拦截零漏报、零误报。
+- 边界说明：本机未安装 LibreOffice，且后台无交互 Word COM 导出受阻，因此 `layout_review` 保持 `not_performed`，需在桌面 Word 中人工核对最终逐页版式。
+
+---
+
+## 2026-11-25（v1.0.0 初始验证）
+
+### 本机实际执行
 
 Windows，Python 3.12；pypdfium2 5.13.0、Pillow 13.0.0、python-docx 1.2.0、reportlab 4.4.9、PyYAML 6.0.4。
 
