@@ -59,13 +59,16 @@ python scripts/pdf_tools.py crop "work/page-0042.png" --bbox 100 260 1200 1100 -
 
 ## 四 构建 Word
 
-读 [references/note-schema.md](references/note-schema.md)，将笔记内容写为 JSON。用标准 Word 标题样式组织章节；图片嵌入正文，放在首次深入解释该知识点附近，并紧接读图说明。
+读 [references/note-schema.md](references/note-schema.md)，将笔记内容写为 JSON。用标准 Word 标题样式组织章节；图片嵌入正文，放在首次深入解释该知识点附近，并紧接读图说明。支持两种排版模式：
+
+- **`mode: "compact"`（推荐默认用于理工科自学与复习）**：紧凑高密度版式，页码收束为标题右侧与图题的轻量角标 `[Pxx]`，不每段另起来源行，支持 `callout` 紧凑提示框与 `figure_row` 双图并排，显著压缩无效占行（篇幅通常缩减 40%–60%）；
+- **`mode: "detailed"`（零基础逐段精讲）**：保留逐块完整来源行与独立补充标签，适合作为独立长讲义阅读。
 
 ```bash
 python scripts/build_docx.py "notes/notes.json" --out "output/学习笔记.docx"
 ```
 
-正式构建会检查图片来源与资料指纹、裁图指纹及复核状态，拒绝未复核图片。`--draft` 仅用于明确标为草稿的阶段，不能作为正式交付绕过复核。图片旁的 JSON 来源记录也必须保留，不能手改指纹或状态规避检查。
+正式构建会检查图片来源与资料指纹、裁图指纹及复核状态，拒绝未复核图片（`figure` 与 `figure_row` 同等门禁）。`--draft` 仅用于明确标为草稿的阶段，不能作为正式交付绕过复核。图片旁的 JSON 来源记录也必须保留，不能手改指纹或状态规避检查。
 
 行内与独立公式一律使用原生 Word OMML，严禁在正文、列表、表格或题注中残留 `V_in1`、`I_SS`、`M_1`、`x^2` 等纯文本下划线伪公式或未渲染的裸 LaTeX。正文、列表、表格、标题与题注中的数学符号与短公式用 `$ ... $` 包裹，独立公式使用 `equation` 块的 `latex`（可选 `label` 编号）或 `omml` 字段，均由 `build_docx.py` 编译为原生 `<m:oMath>`；可用 `**...**` 标出关键术语。变量斜体、下标与器件编号正体（如 `$V_{\mathrm{in}1}$`、`$\mathrm{M}_1$`）；变量、单位、前提和边界条件必须解释。必要时复杂多行公式也可改用清晰的原始公式裁图，遵循同样的来源与复核流程。
 

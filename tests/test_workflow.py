@@ -259,6 +259,62 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("$10", doc_xml)
             self.assertNotIn("V_in1", doc_xml)
 
+    def test_compact_mode_callout_and_figure_row(self):
+        _, crop1, _ = self.create_crop(1)
+        _, crop3, _ = self.create_crop(3)
+        # Only review crop1 first: figure_row must block when second image is unverified
+        self.call("pdf_tools.py", "review", crop1, "--note", "Reviewed crop1 for figure_row gate")
+        plan = {
+            "title": "精简模式测试",
+            "mode": "compact",
+            "sources": [{"id": "book", "title": "测试教材", "file": "source.pdf"}],
+            "chapters": [{
+                "title": "第 4 章 精简测试",
+                "source": {"id": "book", "pdf_pages": [1, 2, 3]},
+                "blocks": [
+                    {"type": "heading", "level": 2, "text": "核心小节",
+                     "source": {"id": "book", "pdf_pages": [1, 3]}},
+                    {"type": "paragraph", "text": "**核心结论**：$V_{\\mathrm{out}} = -g_{\\mathrm{m}} R_{\\mathrm{D}} V_{\\mathrm{in}}$。",
+                     "source": {"id": "book", "pdf_pages": [1]}},
+                    {"type": "callout", "title": "易错避坑", "tone": "warn", "origin": "explanation",
+                     "text": "注意 $R_{\\mathrm{SS}}$ 与寄生电容 $C_1$ 的高频旁路。",
+                     "source": {"id": "book", "pdf_pages": [1]}},
+                    {"type": "figure_row", "items": [
+                        {"path": crop1.relative_to(self.folder).as_posix(), "caption": "左图 $\\mathrm{M}_1$"},
+                        {"path": crop3.relative_to(self.folder).as_posix(), "caption": "右图 $\\mathrm{M}_2$"},
+                    ]},
+                ],
+            }],
+        }
+        plan_path = self.folder / "compact_notes.json"
+        out_path = self.folder / "compact.docx"
+        pdf_tools.write_json(plan_path, plan)
+
+        # Unverified second figure in figure_row must be rejected
+        err = self.call("build_docx.py", plan_path, "--out", out_path, ok=False)
+        self.assertIn("尚未复核", err)
+
+        # Verify second image and build compact mode
+        self.call("pdf_tools.py", "review", crop3, "--note", "Reviewed crop3 for figure_row test")
+        report = self.call("build_docx.py", plan_path, "--out", out_path)
+        self.assertEqual(report["mode"], "compact")
+        self.assertEqual(len(report["embedded_figures"]), 2)
+        document = Document(out_path)
+        self.assertEqual(len(document.inline_shapes), 2)
+        all_p_text = "\n".join(p.text for p in document.paragraphs)
+        # Compact mode puts page ranges on headings and omits per-block "来源：...，PDF 第 X 页" lines
+        self.assertIn("资料来源：测试教材", all_p_text)
+        self.assertIn("[PDF P1–3]", all_p_text)
+        self.assertIn("[P1, 3]", all_p_text)
+        self.assertNotIn("来源：测试教材，PDF 第", all_p_text)
+        self.assertNotIn("补充解释", all_p_text)
+        with ZipFile(out_path) as archive:
+            doc_xml = archive.read("word/document.xml").decode("utf-8")
+            self.assertIn("易错避坑", doc_xml)
+            self.assertIn("[P1]", doc_xml)
+            self.assertIn("[P3]", doc_xml)
+            self.assertGreaterEqual(doc_xml.count("<m:oMath"), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,19 @@
 
 本项目遵循语义化版本规范，记录 `pdf-study-notes` 技能脚本、规范文档与质量校验逻辑的重要变更。
 
+## [1.2.0] - 2026-12-19
+
+### 新增
+- **精简高密度排版模式（`mode: "compact"`）**：在 `build_docx.py` 中新增 `compact` 与 `detailed` 双排版模式（支持 JSON 顶层 `"mode"` 字段及 CLI `--mode` 参数覆盖，`.audit.json` 记录实际 `mode`）。`compact` 模式采用紧凑页边距（上下 1.8 cm / 左右 2.0 cm）、10.5 pt 正文与 1.18 倍行距、深蓝层级标题色，并将逐段来源行收束为章节/小节标题右侧轻量灰字角标 `[P17–19]` 与图题角标 `[P18]`（数据层仍强制校验全部 `source` 合法性），在零干货损失前提下通常减少 40%–60% 无效占行。
+- **紧凑左竖线提示框块（`callout`）**：新增 `type: "callout"` 内容块，支持 `title`、`text`（含行内 OMML 与 `**加粗**`）及 `tone`（`info` 蓝 / `warn` 橙 / `tip` 绿）三种语义配色，适合例题提炼、易错避坑、设计权衡与原书勘误。
+- **双图并排布局块（`figure_row`）**：新增 `type: "figure_row"` 内容块，使用无边框 2 列布局将两张关联小图左右并排，两张子图均复用与 `figure` 完全一致的本地路径安全检查、SHA256 指纹校验、来源校验与 `verified` 复核门禁，并纳入 `embedded_figures` 与内嵌形状数核验。
+- **标题页码范围折叠与角标**：`chapter` 与 `heading` 支持可选 `source` 或 `page_ref`，`compact` 模式下自动将离散物理页码折叠为紧凑范围（如 `[P17–19]`）。
+- **自动化测试扩展**：在 `tests/test_workflow.py` 新增 `test_compact_mode_callout_and_figure_row`，覆盖 `compact` 样式去冗余来源行、页码折叠角标、`callout` 三色调、`figure_row` 未复核阻断与双图嵌入计数核验。
+
+### 改进
+- **写作精选原则固化**：更新 `SKILL.md`、`references/note-schema.md`、`references/teaching.md`、`README.md` 与 `VERIFICATION.md`，明确精简高密度模式下的核心图精选、例题提炼与按章配题规范。
+- **向后完全兼容**：未指定 `mode` 时默认保持 `detailed` 行为，现有 JSON 与历史自动化测试零回归。
+
 ## [1.1.0] - 2026-12-18
 
 ### 新增

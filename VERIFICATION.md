@@ -1,5 +1,15 @@
 # 验证记录
 
+## 2026-12-19（v1.2.0 精简高密度模式升级验证）
+
+Windows，Python 3.11（插件虚拟环境）；核心依赖 `pypdfium2`、`Pillow`、`python-docx`，测试依赖 `reportlab`、`PyYAML`。
+
+- `python -m unittest discover -s tests -v`：12 项自动化测试全部通过（含新增的 `test_compact_mode_callout_and_figure_row`，覆盖 `compact` 模式去逐段来源行、页码范围折叠 `[P1–3]`、`callout` 三色调提示框、`figure_row` 双图并排未复核阻断与内嵌图计数校验）。
+- `python -m compileall -q pdf-study-notes/scripts` 与 `python tools/package.py --out dist` 双发布包校验通过。
+- 真实教材对比实测：使用《模拟 CMOS 集成电路设计（第2版）》第 4 章 4.3–4.4 节对比 `detailed` 与 `compact` 两版成品，段落数由 211 段缩减至 58 段（另含 4 个紧凑提示框、2 组双图并排与 1 张速查表），完整保留全部核心公式、原书例题提炼、勘误与自测题。
+
+---
+
 ## 2026-12-18（v1.1.0 升级验证）
 
 Windows，Python 3.11（插件虚拟环境）；核心依赖 `pypdfium2`、`Pillow`、`python-docx`，测试依赖 `reportlab`、`PyYAML`。

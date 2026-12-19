@@ -44,18 +44,27 @@
 }
 ```
 
+## 排版模式（`mode`）
+
+JSON 顶层可指定 `"mode": "compact"`（或构建时传 `--mode compact` / `--mode detailed`）：
+
+- **`compact`（精简高密度，推荐用于理工科笔记与复习）**：收紧页边距与行距，页码收束至章节/小节标题右侧轻量角标 `[P17–19]` 与图题 `[P18]`（JSON 中仍强制校验 `source` 合法性，仅不逐段另起来源行），消除独占行的“补充解释”标签；配合 `callout` 提示框与 `figure_row` 双图并排，可减少约 40%–60% 无效占行。
+- **`detailed`（默认向后兼容）**：保留逐块完整 `来源：...` 行与独立 `Origin` 标签行，适合零基础长篇讲义。
+
 ## 内容块
 
 | type | 内容字段 | 说明 |
 | --- | --- | --- |
-| heading | text, level | 小节层级 2–4，章标题自动用 Heading 1；支持行内 `$...$` |
+| heading | text, level, source / page_ref 可选 | 小节层级 2–4，章标题自动用 Heading 1；支持行内 `$...$`；`compact` 下自动在右侧显示页码角标 |
 | paragraph | text | 解释段落；支持行内 `$...$` 原生 OMML 公式与 `**加粗**` |
 | bullets | items | 字符串列表，不用于长篇解释；支持行内 `$...$` 与 `**加粗**` |
+| callout | title 可选, text, tone 可选 | 左竖线浅底色紧凑提示框（`tone`: `info` 蓝 / `warn` 橙 / `tip` 绿），适合例题提炼、易错避坑与勘误提示 |
 | table | headers, rows | 一维列名与二维行数据，列数一致；单元格支持行内 `$...$` 与 `**加粗**` |
 | equation | latex 或 omml，label 可选 | 独立居中原生 Word OMML 公式；可用 `label`（如 `"(4.1)"`）右对齐编号 |
-| figure | path, caption, width_cm 可选 | 来自原 PDF 的裁图，同名来源 JSON 必需；题注支持行内 `$...$` |
+| figure | path, caption, width_cm 可选 | 来自原 PDF 的单张裁图，同名来源 JSON 必需；题注支持行内 `$...$` |
+| figure_row | items（恰好 2 项，每项含 path, caption, width_cm 可选） | 无边框双图左右并排，适合强关联小图对比；每张图均执行完整指纹与复核门禁 |
 
-除 heading、figure 外，教材内容默认 `origin: source` 并须带 `source: {id, pdf_pages}`。补充解释用 `origin: explanation`；原创题目、答案和解析用 `origin: exercise`。补充块可附实际参考页。figure 的出处从裁切记录自动读取，不接受凭空写入的页码。
+除 heading、figure、figure_row 外，教材内容默认 `origin: source` 并须带 `source: {id, pdf_pages}`。补充解释用 `origin: explanation`；原创题目、答案和解析用 `origin: exercise`。补充块可附实际参考页。figure 与 figure_row 的出处从裁切记录自动读取，不接受凭空写入的页码。
 
 图号从裁切记录自动写入题注，`caption` 只写说明，避免重复图号。图片会嵌入 DOCX，移动 Word 文件不依赖外部图片链接。图题应保留教材中关键条件；与图配套的读图解释另写 paragraph。
 
