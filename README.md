@@ -9,11 +9,11 @@
 - 保留教材章节逻辑，解释术语、公式、前提和易错点，适合初学者阅读。
 - 适量概念题、基础题和迁移题，章末附答案与分步解析。
 - 区分教材知识、补充解释、原创练习；保留具体来源页码。
-- 搜索图号时区分 `3.1` 与 `3.10`，列出正文提及和疑似图题。
-- 对完整原页进行像素裁切，保留矢量图、子图、图内文字和图例。
-- 保存原页红框、来源指纹、物理页码、印刷页码与复核记录。
-- 正式 Word 构建拒绝未复核裁图，图片实际嵌入文件；正文/列表/表格/题注与独立公式全面支持原生 Word OMML（内置纯 Python LaTeX → OMML 引擎，自动拦截 `V_in1`、`I_SS` 等纯文本伪公式，并支持行内 `**加粗**` 与公式右对齐编号）。
-- 支持 `compact`（精简高密度，轻量化标题/图题页码角标、`callout` 提示框与 `figure_row` 双图并排）和 `detailed`（零基础逐段精讲）双排版模式，兼顾高效复习与完整溯源。
+- 搜索图号兼容简繁体、多种连字符、紧跟字母（如 `图3.1MOS管`）并阻断 OCR 空格误匹配（`图 3 . 1 0`）；保留原生文字与 OCR 双层不互相覆盖。
+- 新增 `locate` 自动定位图题像素坐标并估算候选裁切框（生成蓝/绿框预览图），辅助 AI 高精度微调与复核。
+- 插图复核同时绑定图片指纹与完整元数据指纹（来源、页码、图号、坐标、DPI），修改任意字段即失效重审。
+- 正式 Word 构建支持原生行内/行间 Word OMML 公式，严格阻断空分母/空根号/空上下标、JSON 反斜杠漏转义及正文裸伪公式（`V_in1`、`x^2`、`V_{GS}`），精确报错定位章节与块号。
+- 将内容深度（`learning_level`）与排版布局（`layout`: `compact` / `comfortable` / `print`）解耦；紧凑模式下自动聚合章节与多教材来源角标（如 `[A·P125–128]`），支持 `callout` 提示框、`figure_row` 双图并排及 `check_completeness.py` 章节完整性审计。
 - 可选 Tesseract OCR；缺少引擎或语言包时明确记录，不把漏识别当成不存在。
 
 ## 先了解准确性的边界
@@ -188,11 +188,14 @@ pdf-study-notes/
     pdf_tools.py
     math_omml.py
     build_docx.py
+    check_completeness.py
     render_docx.py
 examples/make_demo.py
 tests/test_workflow.py
 tests/test_package.py
-tools/package.py
+tools/
+  package.py
+  ci-workflow.yml   # GitHub Actions 跨平台 CI 配置（复制到 .github/workflows/test.yml 启用）
 ```
 
 版本变更历史见 [CHANGELOG.md](CHANGELOG.md)。

@@ -40,14 +40,15 @@ python scripts/pdf_tools.py index "教材.pdf" --out "work/book-index" --ocr aut
 
 ## 三 定位并裁切对应插图
 
-凡需要原图，阅读并遵守 [references/figures.md](references/figures.md)。核心顺序为 **搜索候选 → 看原页 → 确定范围 → 裁切 → 看裁图和红框对照 → 记录复核 → 插入对应知识点**。
+凡需要原图，阅读并遵守 [references/figures.md](references/figures.md)。核心顺序为 **搜索候选 → 自动定位候选框（`locate`）→ 视觉核对与微调 → 裁切 → 看裁图和红框对照 → 记录完整元数据复核 → 插入对应知识点**。
 
 ```bash
 python scripts/pdf_tools.py find "work/book-index/index.json" --label "图3.1"
 python scripts/pdf_tools.py render "教材.pdf" --page 42 --dpi 240 --out "work/page-0042.png"
+python scripts/pdf_tools.py locate "教材.pdf" --preview "work/page-0042.png" --label "图3.1" --out "work/candidates/fig-3-1"
 ```
 
-搜索结果包含正文提及、图题候选和 OCR 状态，不是自动匹配结论。看图后用 **原始 PNG 的像素尺寸**给出边界，不用缩略图显示坐标，也不用 PDF 点坐标。
+搜索结果同时检索原生文字层与 OCR 层（保留双层不互相覆盖），包含正文提及、图题候选与命中层，不是自动匹配结论。`locate` 会输出带蓝框（图题）与绿框（推荐候选边界）的 `.candidate.png` 和推荐 `bbox`，AI 查看核对并必要微调后再执行 `crop`；坐标始终是 **原始 PNG 的像素尺寸**，不用缩略图显示坐标。
 
 ```bash
 python scripts/pdf_tools.py crop "work/page-0042.png" --bbox 100 260 1200 1100 --label "图3.1" --out "notes/assets/fig-3-1.png"
@@ -55,22 +56,26 @@ python scripts/pdf_tools.py crop "work/page-0042.png" --bbox 100 260 1200 1100 -
 
 这些数字仅为命令示例，必须根据实际原页重新确定。裁切后必须查看 `fig-3-1.png` 和 `fig-3-1.overlay.png`。完整包含主图、子图、坐标轴、图例和必要标注，避免相邻正文；图题可随图保留或转写到 Word 题注，不能遗漏来源中的实质说明。
 
-确认无误后运行 `review`，用可观察的事实写复核说明。`review` 只记录声明，不能替代视觉检查。分辨率不足时重新渲染并重新定位，不把旧 bbox 用到新图上。不得重绘、生成或拼凑原图来冒充教材插图。
+确认无误后运行 `review`，用可观察的事实写复核说明。`review` 会同时绑定图片指纹与全部元数据指纹（`source_sha256`、`pdf_page`、`printed_page`、`figure_label`、`bbox_pixels`、`dpi`、`crop_sha256`），修改任意字段都将自动失效并要求重审；但脚本不能替代视觉检查。分辨率不足时重新渲染并重新定位，不把旧 bbox 用到新图上。不得重绘、生成或拼凑原图来冒充教材插图。
 
 ## 四 构建 Word
 
-读 [references/note-schema.md](references/note-schema.md)，将笔记内容写为 JSON。用标准 Word 标题样式组织章节；图片嵌入正文，放在首次深入解释该知识点附近，并紧接读图说明。支持两种排版模式：
+读 [references/note-schema.md](references/note-schema.md)，将笔记内容写为 JSON。内容深度（`learning_level`: `beginner` / `standard` / `review` / `advanced`）与排版布局（`layout`: `compact` / `comfortable` / `print`）相互独立，可自由组合（例如零基础精讲 + 紧凑排版；仍向后兼容旧 `mode` 字段）。
 
-- **`mode: "compact"`（推荐默认用于理工科自学与复习）**：紧凑高密度版式，页码收束为标题右侧与图题的轻量角标 `[Pxx]`，不每段另起来源行，支持 `callout` 紧凑提示框与 `figure_row` 双图并排，显著压缩无效占行（篇幅通常缩减 40%–60%）；
-- **`mode: "detailed"`（零基础逐段精讲）**：保留逐块完整来源行与独立补充标签，适合作为独立长讲义阅读。
+- **`layout: "compact"`（推荐默认）**：紧凑高密度版式，自动汇总各节正文的已校验来源生成标题与图题轻量角标（单资料 `[P17–19]`，多资料 `[A·P17–19; B·P38]`），配合 `callout` 提示框与 `figure_row` 双图并排显著压缩无效占行；
+- **`layout: "comfortable"`**：宽松阅读版式，保留逐块完整来源行；
+- **`layout: "print"`**：黑白打印友好紧凑版式，无彩色墨水消耗。
+
+构建前建议运行章节完整性预检，确认公式、复核状态、插图覆盖与习题答案一一对应：
 
 ```bash
+python scripts/check_completeness.py "notes/notes.json" --index "work/book-index/index.json" --strict
 python scripts/build_docx.py "notes/notes.json" --out "output/学习笔记.docx"
 ```
 
-正式构建会检查图片来源与资料指纹、裁图指纹及复核状态，拒绝未复核图片（`figure` 与 `figure_row` 同等门禁）。`--draft` 仅用于明确标为草稿的阶段，不能作为正式交付绕过复核。图片旁的 JSON 来源记录也必须保留，不能手改指纹或状态规避检查。
+正式构建会校验图片来源、裁图指纹及完整元数据复核指纹（`figure` 与 `figure_row` 同等门禁），拒绝未复核或元数据被篡改的图片。`--draft` 仅用于草稿阶段，不能作为正式交付绕过复核。
 
-行内与独立公式一律使用原生 Word OMML，严禁在正文、列表、表格或题注中残留 `V_in1`、`I_SS`、`M_1`、`x^2` 等纯文本下划线伪公式或未渲染的裸 LaTeX。正文、列表、表格、标题与题注中的数学符号与短公式用 `$ ... $` 包裹，独立公式使用 `equation` 块的 `latex`（可选 `label` 编号）或 `omml` 字段，均由 `build_docx.py` 编译为原生 `<m:oMath>`；可用 `**...**` 标出关键术语。变量斜体、下标与器件编号正体（如 `$V_{\mathrm{in}1}$`、`$\mathrm{M}_1$`）；变量、单位、前提和边界条件必须解释。必要时复杂多行公式也可改用清晰的原始公式裁图，遵循同样的来源与复核流程。
+行内与独立公式一律使用原生 Word OMML，严禁在正文、列表、表格或题注中残留 `V_in1`、`I_SS`、`M_1`、`x^2`、`V_{GS}` 等纯文本伪公式或未渲染的裸 LaTeX。正文、列表、表格、标题与题注中的数学符号与短公式用 `$ ... $` 包裹，独立公式使用 `equation` 块的 `latex`（可选 `label` 编号）或 `omml` 字段；解析器严格阻断空分母/空根号/空上下标与 JSON 单反斜杠漏转义（如 `\f`+`rac`、`\t`+`heta`）并精确报错定位到章节与块号。变量、单位、前提和边界条件必须解释。
 
 ## 五 验证并交付
 

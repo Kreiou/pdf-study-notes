@@ -1,5 +1,21 @@
 # 验证记录
 
+## 2026-12-19（v1.3.0 全面加固与智能定位升级验证）
+
+Windows，Python 3.11（插件虚拟环境）；核心依赖 `pypdfium2`、`Pillow`、`python-docx`，测试依赖 `reportlab`、`PyYAML`。
+
+- `python -m unittest discover -s tests -v`：全部自动化测试通过，覆盖：
+  - 图号正则全边界矩阵（`图3.1`、`圖3.1`、`图3—1`、`图3.1MOS管结构` 正确匹配；`图3.10`、`图 3 . 1 0`、`图3.1.2`、`图13.1` 正确阻断）；
+  - OCR 双层保留（模拟 OCR 返回乱码/漏图题时，`find` 仍可从 `native` 层找回原图题并标明 `text_layer`）；
+  - `pdf_tools.py locate` 自动提取图题坐标并估算候选裁切框（覆盖常规页、旋转 90° 页与非零 CropBox 页）；
+  - `math_omml.py` 严格阻断 `\frac{U}`、`\sqrt`、`x^`、`V_`、`V_{}`、JSON 单反斜杠漏转义（`\f`+`rac`、`\t`+`heta`）及正文裸 `x^2`、`V_{GS}` 伪公式；
+  - 复核元数据指纹防篡改（图片不变但篡改 `figure_label` 或 `pdf_page` 时，`build_docx.py` 拒绝正式构建）；
+  - 多教材 `compact` / `print` 模式自动来源聚合、`[A·P1]` / `[B·P1]` 区分、伪页码 `page_ref: P999` 拦截与 `learning_level` / `layout` 解耦；
+  - `check_completeness.py` 章节完整性审计（统计公式、复核状态、主动省略与疑似漏图对比、习题与答案题号缺漏检测）；
+  - CI 工作流模板 `tools/ci-workflow.yml`（本地同步生成 `.github/workflows/test.yml`，须在具备 `workflow` 权限时推送启用）及 `tools/package.py` 双 ZIP 发布包检验。
+
+---
+
 ## 2026-12-19（v1.2.0 精简高密度模式升级验证）
 
 Windows，Python 3.11（插件虚拟环境）；核心依赖 `pypdfium2`、`Pillow`、`python-docx`，测试依赖 `reportlab`、`PyYAML`。

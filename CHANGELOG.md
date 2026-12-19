@@ -2,6 +2,30 @@
 
 本项目遵循语义化版本规范，记录 `pdf-study-notes` 技能脚本、规范文档与质量校验逻辑的重要变更。
 
+## [1.3.0] - 2026-12-19
+
+### 修复（P0 / P1 / P2）
+- **P0 图号正则全面加固（`pdf_tools.py`）**：兼容繁体 `圖`、长破折号 `—`/`−`、图号后紧跟英文符号（如 `图3.1MOS管结构`），并精准阻断 OCR 在数字间插空格导致的误匹配（如 `图 3 . 1 0` 不再误匹配为 `图3.1`）。
+- **P0 公式严格校验与防 JSON 漏转义（`math_omml.py` & `build_docx.py`）**：
+  - 严格阻断缺参空节点：`\frac{U}`、`\sqrt`、`x^`、`V_`、`V_{}` 等直接报错拒绝构建，不再静默产出空分母/空根号/空上下标；
+  - 检测 JSON 反斜杠漏转义导致的控制字符（如 `\f`+`rac`、`\b`+`eta`、`\t`+`heta`、孤立 `\r`）并提示改为双反斜杠；
+  - 扩展正文裸伪公式拦截，新增捕获裸幂次（`x^2`、`10^-3`）与花括号上下标（`V_{GS}`、`x^{2}`）；
+  - 构建报错时附带精确位置定位（`[第 X 章「章节名」/ 第 Y 块 (type)]`）。
+- **P0 插图复核完整元数据绑定（`pdf_tools.py` & `build_docx.py`）**：`review` 将 `source_sha256`、`pdf_page`、`printed_page`、`figure_label`、`bbox_pixels`、`dpi` 与 `crop_sha256` 联合哈希为 `verified_record_sha256`，修改图号、页码或任意元数据即自动失效并阻断正式构建。
+- **P1 Compact/Print 模式来源自动聚合与多资料标识（`build_docx.py`）**：
+  - 自动聚合每章、每小节内所有正文块与插图的已校验 `source` 生成标题角标，即使标题未手填来源也不会丢失正文页码；
+  - 多资料构建自动分配 `[A]`、`[B]` 代号并在标题与图题角标中清晰区分（如 `[A·P125–128; B·P38]`）；
+  - 严禁通过 `page_ref` 手填未校验伪页码（如 `[P999]`）；
+  - 补充解释与原创练习在紧凑模式下自动补齐轻量化行内标签，确保抬头说明与正文一致。
+- **P1 OCR 双层保留不覆盖原始文字（`pdf_tools.py`）**：分别保存 `native` 与 `ocr` 双层文本，`find` 双层检索并标注 `text_layer`，避免 OCR 误差覆盖原有正确图题。
+- **P2 补齐跨平台 GitHub Actions CI 模板（`tools/ci-workflow.yml`）**：提供 Ubuntu / Windows / macOS × Python 3.10 / 3.12 自动编译、18 项单元测试与发布包检验配置（推送到 `.github/workflows/test.yml` 需 GitHub 令牌具备 `workflow` 权限）。
+
+### 新增
+- **智能图题定位与候选裁切框估算（`pdf_tools.py locate`）**：提取 PDF 原生矢量文本行像素坐标（精确适配旋转与非零 CropBox）或 OCR TSV 坐标，结合灰度墨迹投影自动估算插图候选边界，生成蓝框（图题）+ 绿框（推荐裁切边界）可视化预览图 `.candidate.png` 与 `.candidate.json`（无文字层时自动降级为墨迹分块候选），大幅减少盲估坐标误差。
+- **章节完整性检查脚本（`scripts/check_completeness.py`）**：一键核验覆盖小节、公式合法性与伪公式预检、已插/未复核/主动省略/疑似漏图统计（可对照 `index.json`）、习题与答案题号一一对应检查，支持 `--strict` 门禁。
+- **内容深度与排版布局解耦（`learning_level` & `layout`）**：新增 `learning_level`（`beginner` / `standard` / `review` / `advanced`）与 `layout`（`compact` / `comfortable` / `print` 黑白打印友好）独立配置，同时完全向后兼容旧 `mode` 字段。
+- **理工科专业读图与推导教学框架**：在 `references/teaching.md` 固化“理工科五步读图法”与“核心公式分步教学顺序”。
+
 ## [1.2.0] - 2026-12-19
 
 ### 新增

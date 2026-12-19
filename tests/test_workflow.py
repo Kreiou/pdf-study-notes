@@ -177,10 +177,191 @@ class WorkflowTest(unittest.TestCase):
 
     def test_label_number_boundaries(self):
         pattern = pdf_tools.figure_pattern("图3.1")
-        self.assertTrue(pattern.search("Fig. 3.1 is a circuit"))
-        self.assertTrue(pattern.search("图 3 - 1 电路"))
-        for text in ["图3.10", "Fig. 3.11", "图13.1", "图3.1.2"]:
-            self.assertFalse(pattern.search(text), text)
+        for ok_text in [
+            "Fig. 3.1 is a circuit",
+            "图 3 - 1 电路",
+            "图3.1 电路结构",
+            "图3.1MOS管结构",
+            "图3—1 电路结构",
+            "圖3.1 電路結構",
+        ]:
+            self.assertTrue(pattern.search(ok_text), ok_text)
+        for bad_text in ["图3.10", "Fig. 3.11", "图13.1", "图3.1.2", "图 3 . 1 0 电路结构"]:
+            self.assertFalse(pattern.search(bad_text), bad_text)
+
+    def test_ocr_preserves_native_text_layer(self):
+        args = argparse.Namespace(pdf=str(self.pdf), out=str(self.folder / "ocr_dual"), pages="1",
+                                  ocr="always", ocr_lang="chi_sim+eng")
+        # Simulate buggy OCR that mangles Fig. 3.1 into gibberish
+        with mock.patch.object(pdf_tools, "ocr_page", return_value="Garbled OCR text without caption"):
+            pdf_tools.index_pdf(args)
+        found = self.call("pdf_tools.py", "find", self.folder / "ocr_dual" / "index.json", "--label", "图3.1")
+        self.assertGreaterEqual(len(found["hits"]), 2)
+        self.assertTrue(any(h["text_layer"] == "native" for h in found["hits"]))
+
+    def test_locate_candidate_bbox_and_rotated_cropbox(self):
+        for page_num, label in [(1, "Fig. 3.1"), (3, "Figure 5.1"), (4, "Figure 6.1")]:
+            with self.subTest(page=page_num):
+                out_prefix = self.folder / f"loc-{page_num}"
+                res = self.call(
+                    "pdf_tools.py", "locate", self.pdf,
+                    "--page", page_num, "--dpi", 144, "--label", label,
+                    "--ocr", "off", "--out", out_prefix,
+                )
+                self.assertTrue(res["caption_found"], res)
+                self.assertIsNotNone(res["candidate_bbox"])
+                self.assertTrue(Path(res["candidate_overlay"]).is_file())
+                x0, y0, x1, y1 = res["candidate_bbox"]
+                w, h = res["pixel_size"]
+                self.assertTrue(0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h)
+                # Candidate box should capture the colored vector graphic above the caption
+                with Image.open(res["preview"]) as im:
+                    sub = im.crop((x0, y0, x1, y1))
+                    pixels = sub.get_flattened_data() if hasattr(sub, "get_flattened_data") else sub.getdata()
+                    colored = sum(max(p) - min(p) > 80 for p in pixels)
+                    self.assertGreater(colored, 500)
+
+    def test_strict_math_validation_and_escape_corruption(self):
+        import math_omml  # noqa: E402
+
+        for broken in [r"\frac{U}", r"\frac{U}{}", r"\sqrt", r"\sqrt{}", r"x^", r"V_", r"V_{}"]:
+            with self.subTest(broken=broken):
+                with self.assertRaises(ValueError):
+                    math_omml.latex_to_omml(broken)
+        # Simulated JSON single-backslash escape corruption (\frac -> \x0crac, \theta -> \theta)
+        with self.assertRaises(ValueError):
+            math_omml.latex_to_omml("\x0crac{U}{R}")
+        with self.assertRaises(ValueError):
+            math_omml.latex_to_omml("\theta + 1")
+        # Plain prose pseudo-math catches x^2 and V_{GS}
+        issues = math_omml.find_unformatted_math("当 x^2 增大且 V_{GS} 超过阈值时，M_1 饱和")
+        self.assertIn("x^2", issues)
+        self.assertIn("V_{GS}", issues)
+        self.assertIn("M_1", issues)
+
+    def test_review_metadata_tampering_is_blocked(self):
+        _, crop, _ = self.create_crop(1)
+        self.call("pdf_tools.py", "review", crop, "--note", "Verified Fig. 3.1 on page 1")
+        # Tamper with figure_label and pdf_page while keeping image bytes untouched
+        meta_path = crop.with_suffix(".json")
+        meta = pdf_tools.read_json(meta_path)
+        meta["figure_label"] = "Fig. 3.10"
+        meta["pdf_page"] = 2
+        pdf_tools.write_json(meta_path, meta)
+
+        plan = {
+            "title": "元数据篡改测试",
+            "sources": [{"id": "book", "title": "测试教材", "file": "source.pdf"}],
+            "chapters": [{"title": "第一章", "blocks": [
+                {"type": "figure", "path": crop.relative_to(self.folder).as_posix(), "caption": "被篡改图号"},
+            ]}],
+        }
+        p = self.folder / "tamper.json"
+        pdf_tools.write_json(p, plan)
+        err = self.call("build_docx.py", p, "--out", self.folder / "tamper.docx", ok=False)
+        self.assertIn("元数据指纹", err)
+
+    def test_multisource_auto_aggregation_fake_page_ref_and_completeness(self):
+        # Create second independent PDF
+        pdf2 = self.folder / "source2.pdf"
+        c = canvas.Canvas(str(pdf2), pagesize=(420, 300))
+        c.setFillColorRGB(0.1, 0.7, 0.4)
+        c.rect(50, 80, 150, 110, fill=1)
+        c.setFillColorRGB(0, 0, 0)
+        c.drawString(60, 50, "Fig. 3.1 Second book figure")
+        c.save()
+
+        _, crop1, _ = self.create_crop(1)
+        self.call("pdf_tools.py", "review", crop1, "--note", "Verified book A Fig 3.1")
+        preview2 = self.folder / "b2-p1.png"
+        self.call("pdf_tools.py", "render", pdf2, "--page", 1, "--dpi", 144, "--out", preview2)
+        crop2 = self.folder / "assets" / "fig-b2-1.png"
+        self.call("pdf_tools.py", "crop", preview2, "--bbox", 40, 40, 460, 480,
+                  "--label", "Fig. 3.1", "--out", crop2)
+        self.call("pdf_tools.py", "review", crop2, "--note", "Verified book B Fig 3.1")
+
+        # Fake page_ref like "P999" must be rejected
+        bad_ref_plan = {
+            "title": "伪页码拦截",
+            "layout": "compact",
+            "sources": [{"id": "a", "title": "教材甲", "file": "source.pdf"}],
+            "chapters": [{"title": "第一章", "blocks": [
+                {"type": "heading", "level": 2, "text": "小节", "page_ref": "P999"},
+            ]}],
+        }
+        bad_ref_path = self.folder / "bad_ref.json"
+        pdf_tools.write_json(bad_ref_path, bad_ref_plan)
+        err = self.call("build_docx.py", bad_ref_path, "--out", self.folder / "bad_ref.docx", ok=False)
+        self.assertIn("未校验页码", err)
+
+        # Multi-source compact + learning_level + auto aggregation (headings omit source!)
+        plan = {
+            "title": "多教材紧凑笔记",
+            "layout": "print",
+            "learning_level": "beginner",
+            "omitted_figures": [{"label": "Fig. 3.10", "reason": "非本节重点"}],
+            "sources": [
+                {"id": "a", "title": "教材甲", "file": "source.pdf"},
+                {"id": "b", "title": "教材乙", "file": "source2.pdf"},
+            ],
+            "chapters": [{
+                "title": "第 3 章 双源综合",
+                "blocks": [
+                    {"type": "heading", "level": 2, "text": "核心对比"},
+                    {"type": "paragraph", "text": "来自教材甲的核心定义 $U = I R$。",
+                     "source": {"id": "a", "pdf_pages": [1]}},
+                    {"type": "paragraph", "origin": "explanation", "text": "这是补充直觉说明。",
+                     "source": {"id": "b", "pdf_pages": [1]}},
+                    {"type": "figure_row", "items": [
+                        {"path": crop1.relative_to(self.folder).as_posix(), "caption": "教材甲原图"},
+                        {"path": crop2.relative_to(self.folder).as_posix(), "caption": "教材乙原图"},
+                    ]},
+                    {"type": "heading", "level": 2, "text": "自测练习", "page_ref": "原创练习"},
+                    {"type": "paragraph", "origin": "exercise", "text": "1. 计算 $I = U/R$。"},
+                    {"type": "paragraph", "origin": "exercise", "text": "2. 解释线性前提。"},
+                    {"type": "heading", "level": 2, "text": "答案与解析"},
+                    {"type": "paragraph", "origin": "exercise", "text": "1. 直接相除即可。"},
+                ],
+            }],
+        }
+        plan_path = self.folder / "multi.json"
+        out_path = self.folder / "multi.docx"
+        pdf_tools.write_json(plan_path, plan)
+        report = self.call("build_docx.py", plan_path, "--out", out_path)
+        self.assertEqual(report["layout"], "print")
+        self.assertEqual(report["learning_level"], "beginner")
+        doc = Document(out_path)
+        all_text = "\n".join(p.text for p in doc.paragraphs)
+        # Auto-aggregated multi-source badges appear on heading even though heading had no source field
+        self.assertIn("[A·P1; B·P1]", all_text)
+        self.assertIn("【补充】", all_text)
+        with ZipFile(out_path) as archive:
+            xml = archive.read("word/document.xml").decode("utf-8")
+            self.assertIn("[A·P1]", xml)
+            self.assertIn("[B·P1]", xml)
+
+        # Completeness audit catches missing answer #2!
+        self.call("pdf_tools.py", "index", self.pdf, "--out", self.folder / "idx_chk", "--ocr", "off")
+        chk = self.call(
+            "check_completeness.py", plan_path,
+            "--index", self.folder / "idx_chk" / "index.json",
+        )
+        self.assertFalse(chk["passed"])
+        self.assertEqual(chk["missing_answers"], [2])
+        self.assertEqual(chk["summary"]["omitted_figures"], 1)
+        self.assertEqual(chk["summary"]["unverified_figures"], 0)
+        # Fix missing answer #2 and verify strict completeness check passes
+        plan["chapters"][0]["blocks"].append(
+            {"type": "paragraph", "origin": "exercise", "text": "2. 电阻在讨论区间保持常数。"}
+        )
+        pdf_tools.write_json(plan_path, plan)
+        chk_ok = self.call(
+            "check_completeness.py", plan_path,
+            "--index", self.folder / "idx_chk" / "index.json",
+            "--strict",
+        )
+        self.assertTrue(chk_ok["passed"])
+        self.assertEqual(chk_ok["missing_answers"], [])
 
     def test_inline_and_display_latex_omml_bold_and_lint(self):
         import math_omml  # noqa: E402

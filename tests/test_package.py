@@ -34,6 +34,15 @@ class PackageTest(unittest.TestCase):
         self.assertTrue(25 <= len(ui["interface"]["short_description"]) <= 64)
         self.assertNotEqual(ui.get("policy", {}).get("allow_implicit_invocation"), False)
 
+    def test_ci_workflow_exists(self):
+        ci = ROOT / ".github" / "workflows" / "test.yml"
+        tpl = ROOT / "tools" / "ci-workflow.yml"
+        target = ci if ci.is_file() else tpl
+        self.assertTrue(target.is_file(), "CI workflow or template file must exist")
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("unittest discover", text)
+        self.assertIn("tools/package.py", text)
+
 
 if __name__ == "__main__":
     unittest.main()

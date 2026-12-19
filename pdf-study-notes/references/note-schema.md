@@ -44,12 +44,16 @@
 }
 ```
 
-## 排版模式（`mode`）
+## 内容深度与排版布局（`learning_level` 与 `layout`）
 
-JSON 顶层可指定 `"mode": "compact"`（或构建时传 `--mode compact` / `--mode detailed`）：
+JSON 顶层支持将内容深度与排版布局独立配置（同时 100% 向后兼容旧版 `"mode": "compact" | "detailed"`）：
 
-- **`compact`（精简高密度，推荐用于理工科笔记与复习）**：收紧页边距与行距，页码收束至章节/小节标题右侧轻量角标 `[P17–19]` 与图题 `[P18]`（JSON 中仍强制校验 `source` 合法性，仅不逐段另起来源行），消除独占行的“补充解释”标签；配合 `callout` 提示框与 `figure_row` 双图并排，可减少约 40%–60% 无效占行。
-- **`detailed`（默认向后兼容）**：保留逐块完整 `来源：...` 行与独立 `Origin` 标签行，适合零基础长篇讲义。
+- **`layout`**（或 CLI `--layout`）：
+  - `"compact"`（推荐）：紧凑页边距与行距；自动汇总每章、每小节内所有正文块与插图的已校验 `source` 生成标题右侧轻量角标（单教材 `[P17–19]`，多教材自动分配 `[A]`、`[B]` 并在角标与图题显示 `[A·P125–128]`、`[B·P38]`）；数据层强制校验所有 `source`，并严禁通过 `page_ref` 手填未校验伪页码；补充说明与原创练习在段首自动补充轻标签以与抬头说明一致。
+  - `"comfortable"`（未指定时的默认兼容值）：宽松阅读版式，保留逐块完整 `来源：…` 行与独立 `Origin` 标签行。
+  - `"print"`：黑白打印友好紧凑版式（纯黑/深灰标题与中性灰底提示框，节省彩色耗墨）。
+- **`learning_level`**（可选）：`"beginner"` | `"standard"` | `"review"` | `"advanced"`，记录至顶部说明与 `.audit.json`。
+- **`omitted_figures`**（可选）：记录主动省略的重复插图及理由（如 `[{"label": "图4.12", "reason": "与图4.7拓扑一致"}]`），供 `check_completeness.py` 区分“主动省略”与“疑似漏图”。
 
 ## 内容块
 
@@ -72,7 +76,9 @@ JSON 顶层可指定 `"mode": "compact"`（或构建时传 `--mode compact` / `-
 
 `build_docx.py` 通过内置纯 Python 转换器 `math_omml.py` 将 `$ ... $`（行内）与 `equation.latex`（独立行间）编译为标准 Word 原生 `<m:oMath>`（同时继续兼容显式 `equation.omml`）：
 
-- **严禁裸下划线伪公式**：正文、列表、表格、题注中禁止出现 `V_in1`、`I_SS`、`M_1`、`R_D` 等纯文本伪公式；正式构建时脚本会自动静态扫描并报错拦截（仅在特殊兼容迁移时可用 `--allow-plain-math` 放行）。
+- **严格公式与伪公式检查**：
+  - 正文、列表、表格、题注中禁止出现 `V_in1`、`I_SS`、`M_1`、`x^2`、`V_{GS}` 等纯文本伪公式及裸 LaTeX 命令（正式构建自动拦截，仅特殊迁移时可用 `--allow-plain-math` 放行）；
+  - 解析器严格阻断缺参空结构（如 `\frac{U}`、`\sqrt`、`x^`、`V_`）与 JSON 反斜杠漏转义控制字符（如 `\f`+`rac`、`\t`+`heta`、`\b`+`eta`），并报错定位到具体章节与块序号。
 - **行内示例**：`"平衡状态下，$I_{\\mathrm{D}1} = I_{\\mathrm{D}2} = I_{\\mathrm{SS}}/2$，**输出共模电平**为 $V_{\\mathrm{out},\\mathrm{CM}} = V_{\\mathrm{DD}} - R_{\\mathrm{D}} I_{\\mathrm{SS}}/2$。"`（字面美元符号请写作 `\\$`）。
 - **独立公式示例（推荐 `latex` + 可选 `label`）**：
 
@@ -97,9 +103,10 @@ JSON 顶层可指定 `"mode": "compact"`（或构建时传 `--mode compact` / `-
 
 支持的 LaTeX 子集涵盖上下标 `_{}`/`^{}`、分式 `\frac`、根号 `\sqrt`（含可选次根 `\sqrt[n]{}`）、希腊字母、常用运算符与箭头、伸缩括号 `\left(...\right)`、正体 `\mathrm`/`\text`、粗体 `\mathbf`/`\boldsymbol`、上划线/向量修饰以及求和/积分 `\sum`/`\int`。复杂公式构建后仍须通过 Word 渲染逐页核对上下标、分式、根号与编号对齐。
 
-## 构建与审计
+## 完整性检查、构建与审计
 
 ```bash
+python scripts/check_completeness.py notes/notes.json --index work/book-index/index.json --strict
 python scripts/build_docx.py notes/notes.json --out output/学习笔记.docx
 python scripts/render_docx.py render output/学习笔记.docx --out work/rendered
 ```

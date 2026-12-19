@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pure-Python LaTeX-to-OMML converter, rich-text segmenter, and math lint."""
+"""Pure-Python LaTeX-to-OMML converter, rich-text segmenter, and strict math lint."""
 import re
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
@@ -65,8 +65,39 @@ NARY_OPS = {
     "oint": "∮",
 }
 
-# Operators and punctuation that should render upright in OMML
 UPRIGHT_CHARS = set("0123456789.,:;!?+-=<>*/()[]{}|±∓×÷·≤≥≪≫≠≈∼≃≅≡∝∥⊥∞∂∇∠°′→←↔⇒⇐⇔↑↓")
+
+# Control characters that commonly appear when JSON LaTeX omits double backslashes
+# e.g. "\frac" -> "\x0crac", "\beta" -> "\x08eta", "\theta" -> "\theta" (tab + heta), "\rho" -> "\rho" (CR + ho)
+_BAD_CTRL_HINTS = {
+    "\x07": "\\a (如 \\alpha / \\approx)",
+    "\x08": "\\b (如 \\beta / \\bar / \\boldsymbol)",
+    "\x0b": "\\v (如 \\vec / \\varepsilon)",
+    "\x0c": "\\f (如 \\frac)",
+}
+_TAB_LATEX_RE = re.compile(r"\t(?:heta|ext|extrm|extbf|imes|au|o\b|ilde|an|frac|op|riangle)")
+_BARE_CR_RE = re.compile(r"\r(?!\n)")
+
+
+def check_escape_corruption(text, *, in_math=False):
+    """Reject control characters caused by single-backslash LaTeX escapes in JSON."""
+    for ch, hint in _BAD_CTRL_HINTS.items():
+        if ch in text:
+            raise ValueError(
+                f"检测到疑似 JSON 反斜杠漏转义的控制字符 {hint}；在 JSON 中 LaTeX 命令须写双反斜杠（如 \\\\frac、\\\\beta）"
+            )
+    if _BARE_CR_RE.search(text):
+        raise ValueError(
+            "检测到孤立回车符 '\\r'（疑似 \\rho / \\right / \\mathrm 在 JSON 中漏写双反斜杠）"
+        )
+    if in_math and "\t" in text:
+        raise ValueError(
+            "公式中出现制表符 '\\t'（疑似 \\theta / \\text / \\times / \\tau 在 JSON 中漏写双反斜杠，请改为 \\\\theta 等）"
+        )
+    if not in_math and _TAB_LATEX_RE.search(text):
+        raise ValueError(
+            "检测到制表符紧跟 LaTeX 片段（疑似 \\theta / \\text / \\times 在 JSON 中漏写双反斜杠）"
+        )
 
 
 def _mrun(text, style=None):
@@ -85,10 +116,10 @@ def _tokenize(expr):
     n = len(expr)
     while i < n:
         ch = expr[i]
-        if ch in " \t\r\n":
+        if ch in " \r\n":
             tokens.append(("SPACE", " "))
             i += 1
-            while i < n and expr[i] in " \t\r\n":
+            while i < n and expr[i] in " \r\n":
                 i += 1
             continue
         if ch == "\\":
@@ -165,7 +196,20 @@ class _Parser:
                 raise ValueError("公式中缺少闭合的 '}'")
             self.pop()
             return content
+        if tok[0] in ("}", "]", "_", "^"):
+            raise ValueError(f"公式中存在不合法或缺失的参数位置: '{tok[0]}'")
         return self.parse_atom(style=style)
+
+    def parse_required_group(self, label, style=None, keep_space=False):
+        if not keep_space:
+            self.skip_spaces()
+        tok = self.peek()
+        if tok is None or tok[0] in ("}", "]") or (tok[0] == "CMD" and tok[1] == "right"):
+            raise ValueError(f"公式缺少必需参数: {label}")
+        content = self.parse_group(style=style, keep_space=keep_space)
+        if not content:
+            raise ValueError(f"公式参数不能为空: {label}")
+        return content
 
     def parse_optional_bracket(self, style=None):
         self.skip_spaces()
@@ -175,6 +219,8 @@ class _Parser:
             if self.peek() is None or self.peek()[0] != "]":
                 raise ValueError("公式中缺少闭合的 ']'")
             self.pop()
+            if not content:
+                raise ValueError("可选方括号参数不能为空")
             return content
         return None
 
@@ -206,6 +252,8 @@ class _Parser:
         tok = self.peek()
         if tok and tok[0] == "CMD" and tok[1] in NARY_OPS:
             return self.parse_nary(style=style)
+        if tok and tok[0] in ("_", "^"):
+            raise ValueError(f"上下标 '{tok[0]}' 缺少基底符号")
         base = self.parse_atom(style=style)
         sub = None
         sup = None
@@ -221,11 +269,11 @@ class _Parser:
                 elif kind == "_":
                     if sub is not None:
                         raise ValueError("同一符号不能连续出现两个下标 '_'")
-                    sub = self.parse_group(style=style)
+                    sub = self.parse_required_group("下标 '_'", style=style)
                 elif kind == "^":
                     if sup is not None:
                         raise ValueError("同一符号不能连续出现两个上标 '^'")
-                    sup = self.parse_group(style=style)
+                    sup = self.parse_required_group("上标 '^'", style=style)
             else:
                 self.pos = saved
                 break
@@ -251,14 +299,18 @@ class _Parser:
             if self.peek() and self.peek()[0] in ("_", "^"):
                 kind, _ = self.pop()
                 if kind == "_":
-                    sub = self.parse_group(style=style)
+                    sub = self.parse_required_group(f"\\{cmd} 下限", style=style)
                 else:
-                    sup = self.parse_group(style=style)
+                    sup = self.parse_required_group(f"\\{cmd} 上限", style=style)
             else:
                 self.pos = saved
                 break
         self.skip_spaces()
-        body = self.parse_atom_with_scripts(style=style) if self.peek() and self.peek()[0] not in ("}", "]") else ""
+        body = (
+            self.parse_atom_with_scripts(style=style)
+            if self.peek() and self.peek()[0] not in ("}", "]")
+            else ""
+        )
         sub_hide = "" if sub else '<m:subHide m:val="1"/>'
         sup_hide = "" if sup else '<m:supHide m:val="1"/>'
         return (
@@ -275,6 +327,8 @@ class _Parser:
         kind, val = tok
         if kind == "{":
             return self.parse_group(style=style)
+        if kind == "}":
+            raise ValueError("公式中存在多余的未配对 '}'")
         if kind in ("[", "]"):
             self.pop()
             return _mrun(val, style="p")
@@ -282,31 +336,30 @@ class _Parser:
             self.pop()
             if style is not None:
                 return _mrun(val, style=style)
-            # Upright for digits, operators, CJK characters; italic for Latin variables
             is_upright = val in UPRIGHT_CHARS or ord(val) > 0x2E7F
             return _mrun(val, style="p" if is_upright else None)
         if kind == "CMD":
             self.pop()
             if val in ("frac", "dfrac", "tfrac"):
-                num = self.parse_group(style=style)
-                den = self.parse_group(style=style)
+                num = self.parse_required_group(f"\\{val} 的分子", style=style)
+                den = self.parse_required_group(f"\\{val} 的分母", style=style)
                 return f"<m:f><m:num>{num}</m:num><m:den>{den}</m:den></m:f>"
             if val == "sqrt":
                 deg = self.parse_optional_bracket(style=style)
-                radicand = self.parse_group(style=style)
+                radicand = self.parse_required_group("\\sqrt 的被开方数", style=style)
                 if deg is None:
                     return f'<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>{radicand}</m:e></m:rad>'
                 return f"<m:rad><m:deg>{deg}</m:deg><m:e>{radicand}</m:e></m:rad>"
             if val in ("text", "textrm"):
-                return self.parse_group(style="p", keep_space=True)
+                return self.parse_required_group(f"\\{val}", style="p", keep_space=True)
             if val in ("mathrm", "operatorname", "rm"):
-                return self.parse_group(style="p")
+                return self.parse_required_group(f"\\{val}", style="p")
             if val in ("mathbf", "textbf", "bf"):
-                return self.parse_group(style="b")
+                return self.parse_required_group(f"\\{val}", style="b")
             if val in ("boldsymbol", "bm"):
-                return self.parse_group(style="bi")
+                return self.parse_required_group(f"\\{val}", style="bi")
             if val == "mathit":
-                return self.parse_group(style=None)
+                return self.parse_required_group("\\mathit", style=None)
             if val == "left":
                 beg = self.parse_delim_char()
                 inner = self.parse_seq(stop_cmds=("right",), style=style)
@@ -319,8 +372,10 @@ class _Parser:
                     f'<m:endChr m:val="{escape(end)}"/></m:dPr>'
                     f"<m:e>{inner}</m:e></m:d>"
                 )
+            if val == "right":
+                raise ValueError("\\right 缺少配对的 \\left")
             if val in ACCENTS:
-                target = self.parse_group(style=style)
+                target = self.parse_required_group(f"\\{val}", style=style)
                 if val == "overline":
                     return f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>{target}</m:e></m:bar>'
                 return f'<m:acc><m:accPr><m:chr m:val="{escape(ACCENTS[val])}"/></m:accPr><m:e>{target}</m:e></m:acc>'
@@ -332,7 +387,6 @@ class _Parser:
                     return ""
                 if style is not None:
                     return _mrun(sym, style=style)
-                # Lowercase Greek letters are italicized like math variables; operators & uppercase Greek upright
                 is_lower_greek = "α" <= sym <= "ω" or sym in "ϵεϑϖϱςϕφ"
                 return _mrun(sym, style=None if is_lower_greek else "p")
             raise ValueError(f"不支持的 LaTeX 命令: \\{val}")
@@ -340,7 +394,8 @@ class _Parser:
 
 
 def latex_to_omml(expr):
-    """Convert a LaTeX math string into a valid <m:oMath> XML string."""
+    """Convert a LaTeX math string into a valid, non-empty <m:oMath> XML string."""
+    check_escape_corruption(expr, in_math=True)
     cleaned = expr.strip()
     if not cleaned:
         raise ValueError("公式内容不能为空")
@@ -349,18 +404,16 @@ def latex_to_omml(expr):
     inner = parser.parse_seq()
     if parser.pos != len(tokens):
         raise ValueError(f"公式存在未解析的剩余内容: {tokens[parser.pos:]}")
+    if not inner:
+        raise ValueError("公式解析结果为空")
     xml = f'<m:oMath xmlns:m="{OMML_NS}">{inner}</m:oMath>'
     ET.fromstring(xml)
     return xml
 
 
 def parse_rich_segments(text):
-    """Parse inline `$math$` and `**bold**` segments (preserving escaped `\\$`).
-
-    Returns a list of tuples:
-      ("text", str, bool_bold)
-      ("math", str, bool_bold)
-    """
+    """Parse inline `$math$` and `**bold**` segments (preserving escaped `\\$`)."""
+    check_escape_corruption(text, in_math=False)
     segments = []
     i = 0
     n = len(text)
@@ -416,27 +469,39 @@ def parse_rich_segments(text):
     return segments
 
 
-# Matches plain-text math like V_in1, I_SS, M_1, R_D, g_m, r_O, A_v, ΔV_in1,
-# while avoiding filenames (build_docx.py) and long snake_case identifiers.
+# Matches plain-text pseudo-math outside $...$:
+# 1) Subscript identifiers like V_in1, I_SS, M_1, R_D, g_m, ΔV_in1
 _PLAIN_SUBSCRIPT_RE = re.compile(
     r"(?<![A-Za-z0-9_/`])"
     r"((?:[Δμλγ]|(?:[A-Za-z]{1,2}))_[A-Za-z0-9]+(?:,[A-Za-z0-9]+)?)"
     r"(?![A-Za-z0-9_.]*(?:\.(?:py|json|png|pdf|docx|md|txt|yaml|yml)\b))"
 )
-_BARE_LATEX_RE = re.compile(r"\\(?:frac|sqrt|mathrm|Delta|mu|lambda|gamma|le|ge|ll|gg|approx|parallel)\b")
+# 2) Braced sub/superscripts like V_{GS}, I_{D1}, x^{2}
+_PLAIN_BRACED_SCRIPT_RE = re.compile(
+    r"(?<![A-Za-z0-9_/`])([A-Za-zΔμλγ][A-Za-z0-9]*(?:_|\^)\{[^{}]+\})"
+)
+# 3) Caret superscripts like x^2, V^2, 10^-3, (a+b)^2
+_PLAIN_SUPERSCRIPT_RE = re.compile(
+    r"(?<![A-Za-z0-9_/`])((?:[A-Za-z]|\d+|\))\^[+\-]?(?:[A-Za-z0-9]+|\([^()]+\)))"
+)
+# 4) Unwrapped LaTeX commands in prose
+_BARE_LATEX_RE = re.compile(
+    r"\\(?:frac|dfrac|tfrac|sqrt|mathrm|text|Delta|mu|lambda|gamma|theta|alpha|beta|omega|le|ge|ll|gg|approx|parallel)\b"
+)
 _BACKTICK_RE = re.compile(r"`[^`]*`")
 _URL_RE = re.compile(r"https?://\S+")
 
 
 def find_unformatted_math(text):
-    """Detect raw plain-text subscript pseudo-math or unescaped LaTeX outside $...$."""
+    """Detect raw plain-text subscript/superscript pseudo-math or unescaped LaTeX outside $...$."""
     issues = []
     for kind, content, _ in parse_rich_segments(text):
         if kind != "text":
             continue
         scrubbed = _BACKTICK_RE.sub(" ", _URL_RE.sub(" ", content))
-        for match in _PLAIN_SUBSCRIPT_RE.finditer(scrubbed):
-            issues.append(match.group(1))
-        for match in _BARE_LATEX_RE.finditer(scrubbed):
-            issues.append(match.group(0))
+        for pattern in (_PLAIN_BRACED_SCRIPT_RE, _PLAIN_SUBSCRIPT_RE, _PLAIN_SUPERSCRIPT_RE, _BARE_LATEX_RE):
+            for match in pattern.finditer(scrubbed):
+                tok = match.group(1) if match.lastindex else match.group(0)
+                if tok not in issues:
+                    issues.append(tok)
     return issues
